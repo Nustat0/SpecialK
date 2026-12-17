@@ -100,8 +100,16 @@ NvAPI_SK_DRS_SetSetting (NvDRSSessionHandle hSession, NvDRSProfileHandle hProfil
 {
   if (NvAPI_DRS_SetSettingEx != nullptr)
   {
-    return
-      NvAPI_DRS_SetSettingEx (hSession, hProfile, pSetting, (uintptr_t)0, (uintptr_t)0);
+    // Unnecessary, but am not comfortable calling this function with the undocumented pointer arguments,
+    //   we will fallback to the original function if this fails for any reason.
+    __try {
+      return
+        NvAPI_DRS_SetSettingEx (hSession, hProfile, pSetting, (uintptr_t)0, (uintptr_t)0);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+      SK_LOGi0 (L"Structured Exception during NvAPI_DRS_SetSettingEx (...), "
+                L"falling back to NvAPI_DRS_SetSetting (...).");
+    }
   }
 
   return
@@ -114,9 +122,17 @@ NvAPI_SK_DRS_GetSetting (NvDRSSessionHandle hSession, NvDRSProfileHandle hProfil
 {
   if (NvAPI_DRS_GetSettingEx != nullptr)
   {
-    uint32_t x = 0;
-    return
-      NvAPI_DRS_GetSettingEx (hSession, hProfile, settingId, pSetting, (uintptr_t)&x);
+    // Unnecessary, but am not comfortable calling this function with the undocumented pointer arguments,
+    //   we will fallback to the original function if this fails for any reason.
+    __try {
+      uint32_t x = 0;
+      return
+        NvAPI_DRS_GetSettingEx (hSession, hProfile, settingId, pSetting, (uintptr_t)&x);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+      SK_LOGi0 (L"Structured Exception during NvAPI_DRS_GetSettingEx (...), "
+                L"falling back to NvAPI_DRS_GetSetting (...).");
+    }
   }
 
   return
@@ -129,8 +145,11 @@ NvAPI_SK_DRS_EnumAvailableSettingIds (NvU32 *pSettingIds, NvU32 *pMaxCount)
 {
   if (NvAPI_DRS_EnumAvailableSettingIdsEx != nullptr)
   {
-    return
-      NvAPI_DRS_EnumAvailableSettingIdsEx (pSettingIds, pMaxCount);
+    __try {
+      return
+        NvAPI_DRS_EnumAvailableSettingIdsEx (pSettingIds, pMaxCount);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -143,8 +162,11 @@ NvAPI_SK_DRS_EnumSettings (NvDRSSessionHandle hSession, NvDRSProfileHandle hProf
 {
   if (NvAPI_DRS_EnumSettingsEx != nullptr)
   {
-    return
-      NvAPI_DRS_EnumSettingsEx (hSession, hProfile, startIndex, settingsCount, pSetting);
+    __try {
+      return
+        NvAPI_DRS_EnumSettingsEx (hSession, hProfile, startIndex, settingsCount, pSetting);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -157,8 +179,11 @@ NvAPI_SK_DRS_EnumAvailableSettingValues (NvU32 settingId, NvU32 *pMaxNumValues, 
 {
   if (NvAPI_DRS_EnumAvailableSettingValuesEx != nullptr)
   {
-    return
-      NvAPI_DRS_EnumAvailableSettingValuesEx (settingId, pMaxNumValues, pSettingValues);
+    __try {
+      return
+        NvAPI_DRS_EnumAvailableSettingValuesEx (settingId, pMaxNumValues, pSettingValues);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -171,8 +196,11 @@ NvAPI_SK_DRS_GetSettingNameFromId (NvU32 settingId, NvAPI_UnicodeString* pSettin
 {
   if (NvAPI_DRS_GetSettingNameFromIdEx != nullptr)
   {
-    return
-      NvAPI_DRS_GetSettingNameFromIdEx (settingId, pSettingName);
+    __try {
+      return
+        NvAPI_DRS_GetSettingNameFromIdEx (settingId, pSettingName);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -185,8 +213,11 @@ NvAPI_SK_DRS_DeleteProfileSetting (NvDRSSessionHandle hSession, NvDRSProfileHand
 {
   if (NvAPI_DRS_DeleteProfileSettingEx != nullptr)
   {
-    return
-      NvAPI_DRS_DeleteProfileSettingEx (hSession, hProfile, settingId);
+    __try {
+      return
+        NvAPI_DRS_DeleteProfileSettingEx (hSession, hProfile, settingId);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -199,8 +230,11 @@ NvAPI_SK_DRS_RestoreProfileDefaultSetting (NvDRSSessionHandle hSession, NvDRSPro
 {
   if (NvAPI_DRS_RestoreProfileDefaultSettingEx != nullptr)
   {
-    return
-      NvAPI_DRS_RestoreProfileDefaultSettingEx (hSession, hProfile, settingId);
+    __try {
+      return
+        NvAPI_DRS_RestoreProfileDefaultSettingEx (hSession, hProfile, settingId);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
   }
 
   return
@@ -3615,7 +3649,12 @@ BOOL SK_NvAPI_SetVRREnablement (BOOL bEnable)
   return bRet;
 }
 
-BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
+// On recent NVIDIA drivers since the separation of NvAPI into nvapi64 and nvapi64_impl.dll,
+//   the driver settings API will crash in many Vulkan applications inside driver code...
+//
+//  * Just let NV's driver be flaky, don't have time to deal with this.
+//
+BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
 {
   // This is completely undefined on Linux, there is no real DXGI to interop with :)
   if (config.compatibility.using_wine)
@@ -3671,6 +3710,15 @@ BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
 
   if (ret != NVAPI_OK && ret != NVAPI_EXECUTABLE_NOT_FOUND)
     SK_MessageBox (SK_FormatStringW (L"FindApplicationByName Returned %d", ret), L"NVAPI Debug", MB_OK);
+
+  if (ret == NVAPI_NO_IMPLEMENTATION)
+  {
+    SK_MessageBox ( L"Fake (and incomplete) implementation of NVAPI detected, "
+                    L"please remove it before using Special K's Vulkan Bridge.",
+                    L"NVAPI Debug", MB_OK );
+
+    return !bEnable;
+  }
 
   // If no executable exists anywhere by this name, create a profile for it
   //   and then add the executable to it.
@@ -3763,6 +3811,9 @@ BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
     bRestartRequired = true;
   }
 
+  // Legacy stuff no longer necessary due to NvAPI_SetSettingEx () function, which allows setting
+  //   these values without admin privileges...
+#if 0
   if (! SK_IsAdmin ())
   {
     if (bEnable)
@@ -3771,9 +3822,12 @@ BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
                                                    != (uiOptimalInteropFlags))
       {
         if (bPendingChanges)
+        {   bPendingChanges = false;
           NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
+        }
 
         NVAPI_CALL (DRS_DestroySession (hSession));
+                                        hSession = 0;
 
         std::wstring wszCommand =
           SK_FormatStringW (
@@ -3794,7 +3848,9 @@ BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
         }
 
         else
+        {
           return FALSE;
+        }
       }
     }
 
@@ -3804,9 +3860,12 @@ BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
                                                    == ENABLE_DXVK)
       {
         if (bPendingChanges)
+        {   bPendingChanges = false;
           NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
+        }
 
         NVAPI_CALL (DRS_DestroySession (hSession));
+                                        hSession = 0;
 
         std::wstring wszCommand =
           SK_FormatStringW (
@@ -3827,61 +3886,48 @@ BOOL SK_NvAPI_EnableVulkanBridge_Impl (BOOL bEnable)
         }
 
         else
+        {
           return TRUE;
+        }
       }
     }
   }
+#endif
 
-  // Highly unlikely that we'll ever reach this point... don't run games as admin! :P
-  if (SK_IsAdmin ())
+  if (hSession != 0)
   {
-    NvU32 new_val =
-      bEnable ? /*ogl_dx_present_debug_val.u32CurrentValue |*/
-                 uiOptimalInteropFlags
-              :  0x0/*ogl_dx_present_debug_val.u32CurrentValue &
-               (~ENABLE_DXVK)*/;
-      
-    NVAPI_SET_DWORD (ogl_dx_present_debug_val,    OGL_DX_PRESENT_DEBUG_ID, new_val);
-    NVAPI_CALL      (DRS_SetSetting (hSession, hProfile, &ogl_dx_present_debug_val));
+    // Highly unlikely that we'll ever reach this point... don't run games as admin! :P
+    //if (SK_IsAdmin ())
+    {
+      // Admin check above no longer necessary due to undocumented NvAPI_SetSettingEx () function,
+      //   which allows setting values without admin privileges...
 
-    if (ogl_dx_present_debug_val.u32CurrentValue != new_val)
-      bPendingChanges = true;
+      NvU32 new_val =
+        bEnable ? /*ogl_dx_present_debug_val.u32CurrentValue |*/
+                   uiOptimalInteropFlags
+                :  0x0/*ogl_dx_present_debug_val.u32CurrentValue &
+                 (~ENABLE_DXVK)*/;
+        
+      NVAPI_SET_DWORD (ogl_dx_present_debug_val,    OGL_DX_PRESENT_DEBUG_ID, new_val);
+      NVAPI_CALL      (DRS_SetSetting (hSession, hProfile, &ogl_dx_present_debug_val));
+
+      if (ogl_dx_present_debug_val.u32CurrentValue != new_val)
+        bPendingChanges = true;
+    }
+    NVAPI_VERBOSE ();
+
+    if (bPendingChanges)
+      NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
+
+    NVAPI_CALL (DRS_DestroySession (hSession));
   }
-  NVAPI_VERBOSE ();
-
-  if (bPendingChanges)
-    NVAPI_CALL (SK_DRS_SaveSettings (hSession, hProfile));
-
-  NVAPI_CALL (DRS_DestroySession (hSession));
 
   if (bRestartRequired)
+  {
     SK_RestartGame ();
+  }
 
   return true;
-}
-
-// On recent NVIDIA drivers since the separation of NvAPI into nvapi64 and nvapi64_impl.dll,
-//   the driver settings API will crash in many Vulkan applications inside driver code...
-//
-//  * Just let NV's driver be flaky, don't have time to deal with this.
-//
-BOOL SK_NvAPI_EnableVulkanBridge (BOOL bEnable)
-{
-  BOOL bRet = FALSE;
-
-  __try {
-    bRet =
-      SK_NvAPI_EnableVulkanBridge_Impl (bEnable);
-  }
-
-  __except (EXCEPTION_EXECUTE_HANDLER)
-  {
-    SK_LOGi0 (
-      L"SK_NvAPI_EnableVulkanBridge: Exception %x", GetExceptionCode ()
-    );
-  }
-
-  return bRet;
 }
 
 BOOL SK_NvAPI_GetFastSync (void)

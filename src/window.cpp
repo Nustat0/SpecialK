@@ -3191,7 +3191,13 @@ SK_SetWindowLongPtrA (
   auto dwOldLong =
     SK_GetWindowLongPtrA (hWnd, nIndex);
 
-  if (nIndex == GWLP_WNDPROC)
+  // Only style changes send messages (WM_STYLECHANGING / WM_STYLECHANGED) to the
+  //   window's thread, and only they can deadlock when made from another thread.
+  //     Everything else (GWLP_WNDPROC, GWLP_USERDATA, extra window bytes, ...) has
+  //       to be in place before we return; games subclass a window and then store
+  //         the object their new WndProc reads back with GWLP_USERDATA, and the
+  //           window thread can deliver messages to that WndProc right away.
+  if (nIndex != GWL_STYLE && nIndex != GWL_EXSTYLE)
   {
     if (SetWindowLongPtrA_Original != nullptr)
       return SetWindowLongPtrA_Original (hWnd, nIndex, dwNewLong);
@@ -3310,7 +3316,8 @@ SK_SetWindowLongPtrW (
   auto dwOldLong =
     SK_GetWindowLongPtrW (hWnd, nIndex);
 
-  if (nIndex == GWLP_WNDPROC)
+  // See SK_SetWindowLongPtrA: only style changes are deferred
+  if (nIndex != GWL_STYLE && nIndex != GWL_EXSTYLE)
   {
     if (SetWindowLongPtrW_Original != nullptr)
       return SetWindowLongPtrW_Original (hWnd, nIndex, dwNewLong);
@@ -4315,6 +4322,12 @@ SK_AdjustWindow (void)
   {
     SK_LOG4 ( (L" > SK_AdjustWindow (Windowed)"),
              L"Window Mgr" );
+
+    // Aspect Ratio Stretch covers the entire monitor (taskbar included) with
+    //   its background window, so the taskbar must not shrink the work area;
+    //     otherwise centering places the window too high on the screen.
+    if (config.display.aspect_ratio_stretch && (! bMultiMonitorMode))
+      mi.rcWork = mi.rcMonitor;
 
     // Adjust the desktop resolution to make room for window decorations
     //   if the game window were maximized.
@@ -5894,6 +5907,11 @@ SK_DetourWindowProc ( _In_  HWND   hWnd,
                       _In_  WPARAM wParam,
                       _In_  LPARAM lParam )
 {
+  // Install SK's foreground WinEvent hook here if it was requested from a thread other
+  //   than the window's (the hook must live on a thread that pumps messages).
+  if (game_window.hWnd == hWnd)
+    SK_Inject_InstallDeferredWinEventHook ();
+
   if (SK_GetFramesDrawn () > 5 && game_window.hWnd == hWnd)
   {
     void SK_ImGui_InitDragAndDrop (void);
@@ -7370,30 +7388,37 @@ SK_Win32_IsDummyWindowClass (WNDCLASSEXW* pWindowClass)
   if (! pWindowClass)
     return false;
 
+  if (IS_INTRESOURCE (pWindowClass->lpszClassName))
+  {
+    SK_LOGi0 (L"Window class name being tested is an atom; cannot determine "
+              L"if it is a dummy window class!");
+
+    return false;
+  }
+
   const bool dummy_window =
-  //(!_wcsicmp (pWindowClass->lpszClassName, L"Kiero DirectX Window"))                  || // CyberEngine
-    (          *pWindowClass->lpszClassName == L'K' &&
-     StrStrW   (pWindowClass->lpszClassName, L"Kiero"))                                 || // Lovely, they shortened this in later iterations...
-    (!_wcsicmp (pWindowClass->lpszClassName, L"RTSSWndClass"))                          || // RTSS
-    (!_wcsicmp (pWindowClass->lpszClassName, L"Special K Dummy Window Class"))          || // ... that's us!
-    (!_wcsicmp (pWindowClass->lpszClassName, L"EOSOVHDummyWindowClass"))                || // Epic Online Store Overlay
-    (!_wcsicmp (pWindowClass->lpszClassName, L"CurseOverlayTemporaryDirect3D11Window")) || // Twitch
-    (!_wcsicmp (pWindowClass->lpszClassName, L"TestDX11WindowClass"))                   || // X-Ray Oxygen
-    (!_wcsicmp (pWindowClass->lpszClassName, L"static"))                                || // AMD's stupid OpenGL interop
-    (!_wcsicmp (pWindowClass->lpszClassName, L"SKIV_NotificationIcon"))                 || // SKIV's thingy...
-  //(!_wcsicmp (pWindowClass->lpszClassName, L"InvisibleWindowClassNvPresent"))         || // NVIDIA SmoothMotion
-    (!_wcsicmp (pWindowClass->lpszClassName, L"TempDirect3D11OverlayWindow"))           || // Steam version of Titan Quest
-    (!_wcsicmp (pWindowClass->lpszClassName, L"TempWindowClass"))                       || // Some kind of snake oil app called smart game booster
-    (!_wcsicmp (pWindowClass->lpszClassName, L"gpdcw"))                                 || // Unknown framework referring to itself as gp in SlashZero
+  //(!wcscmp (pWindowClass->lpszClassName, L"Kiero DirectX Window"))                  || // CyberEngine
+    (        *pWindowClass->lpszClassName == L'K' &&
+     StrStrW (pWindowClass->lpszClassName, L"Kiero"))                                 || // Lovely, they shortened this in later iterations...
+    (!wcscmp (pWindowClass->lpszClassName, L"RTSSWndClass"))                          || // RTSS
+    (!wcscmp (pWindowClass->lpszClassName, L"Special K Dummy Window Class"))          || // ... that's us!
+    (!wcscmp (pWindowClass->lpszClassName, L"EOSOVHDummyWindowClass"))                || // Epic Online Store Overlay
+    (!wcscmp (pWindowClass->lpszClassName, L"CurseOverlayTemporaryDirect3D11Window")) || // Twitch
+    (!wcscmp (pWindowClass->lpszClassName, L"TestDX11WindowClass"))                   || // X-Ray Oxygen
+    (!wcscmp (pWindowClass->lpszClassName, L"static"))                                || // AMD's stupid OpenGL interop
+    (!wcscmp (pWindowClass->lpszClassName, L"SKIV_NotificationIcon"))                 || // SKIV's thingy...
+  //(!wcscmp (pWindowClass->lpszClassName, L"InvisibleWindowClassNvPresent"))         || // NVIDIA SmoothMotion
+    (!wcscmp (pWindowClass->lpszClassName, L"TempDirect3D11OverlayWindow"))           || // Steam version of Titan Quest
+    (!wcscmp (pWindowClass->lpszClassName, L"TempWindowClass"))                       || // Some kind of snake oil app called smart game booster
+    (!wcscmp (pWindowClass->lpszClassName, L"gpdcw"))                                 || // Unknown framework referring to itself as gp in SlashZero
+    (!wcscmp (pWindowClass->lpszClassName, L"GLFW3 Helper"))                          || // GLFW 3.4+ helper window
 
     // F' it, there's a pattern here, just ignore all dummies.
-    ((*pWindowClass->lpszClassName == L'D'||
-      *pWindowClass->lpszClassName == L'd' ) && StrStrIW (pWindowClass->lpszClassName, L"dummy"));
+      StrStrIW (pWindowClass->lpszClassName, L"dummy");
 
-  if ((*pWindowClass->lpszClassName == L'Q'  ||
-       *pWindowClass->lpszClassName == L'q') &&
-         StrStrIW (pWindowClass->lpszClassName, L"Qt") &&
-      (! StrStrIW (pWindowClass->lpszClassName, L"qtopengltest")))
+  // All Qt window classes save for qtopengltest should be considered valid.
+  if (StrCmpNIW (pWindowClass->lpszClassName, L"Qt", 2) == 0 &&
+    (! StrStrIW (pWindowClass->lpszClassName, L"qtopengltest")))
     return false;
 
   return
@@ -7408,14 +7433,34 @@ SK_Win32_IsDummyWindowClass (HWND hWndInstance)
   HINSTANCE   hInstance          =
     reinterpret_cast <HINSTANCE> (
 #ifndef _WIN64
-      GetWindowLongW    (hWndInstance,  GWL_HINSTANCE)
+      SK_GetWindowLongW    (hWndInstance,  GWL_HINSTANCE)
 #else
-      GetWindowLongPtrW (hWndInstance, GWLP_HINSTANCE)
+      SK_GetWindowLongPtrW (hWndInstance, GWLP_HINSTANCE)
 #endif
     );
 
   if (RealGetWindowClassW (hWndInstance, wszClassName, 127) > 0)
   {
+    //
+    // Prefer to base this decision on window class name alone, but in some
+    //   cases (i.e. GLFW) it is necessary to test based on window title also.
+    //
+    if (! StrCmpNW (wszClassName, L"GLFW", 4))
+    {
+      // GLFW 3.3 and older use the same window class for their hidden helper
+      //   window and the game's actual window; only the title is different.
+      //
+      //  * WGL is initialized using the helper window, and Zink
+      //      (OpenGL on Vulkan) will create an actual SwapChain for it.
+      wchar_t                              wszTitle [32] = {};
+      InternalGetWindowText (hWndInstance, wszTitle, 31);
+
+      if (! wcscmp (wszTitle, L"GLFW message window"))
+      {
+        return true;
+      }
+    }
+
     wnd_class.cbSize = sizeof (WNDCLASSEXW);
 
     if (GetClassInfoExW (hInstance, wszClassName, &wnd_class))
@@ -7450,10 +7495,6 @@ SK_InstallWindowHook (HWND hWnd)
          uiMsg <= 0xFFFF )    window_msg.uiMessage = uiMsg;
     else                      window_msg.uiMessage = UINT_MAX;
   }
-
-  static constexpr int                 _MaxClassLen  = 128;
-  wchar_t                    wszClass [_MaxClassLen] = { };
-  RealGetWindowClassW (hWnd, wszClass, _MaxClassLen - 1);
 
   const bool dummy_window =
     SK_Win32_IsDummyWindowClass (hWnd);
@@ -10324,7 +10365,7 @@ public:
             PathRemoveExtensionW (wszHostApp);
 
             if (StrStrIA (szSource, "SpecialK_import") ||
-                StrStrIA (szSource, SK_WideCharToUTF8 (wszHostApp).c_str ()))
+                StrStrIA (szSource, SK_WideCharToANSI (wszHostApp).c_str ()))
             {
               std::filesystem::path dest =
                 SK_GetConfigPath ();
