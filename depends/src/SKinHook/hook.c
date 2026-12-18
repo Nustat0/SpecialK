@@ -699,12 +699,14 @@ FreezeEx (PFROZEN_THREADS pThreads, UINT pos, UINT action, UINT idx)
   else  SetThreadPriorityBoost (hThreadSelf, FALSE);
 
 
+#ifdef ALLOW_DEADLOCKS
   ULONG     ldrState  = LDR_LOCK_LOADER_LOCK_DISPOSITION_INVALID;
   ULONG_PTR ldrCookie = 0x0;
 
   // Unsafe (deadlock possible) due to DirectInput 8 hook code
   //
   SK_NtLdr_LockLoaderLock (0x0, &ldrState, &ldrCookie);
+#endif
 
   EnumerateThreads (pThreads);
 
@@ -904,8 +906,10 @@ FreezeEx (PFROZEN_THREADS pThreads, UINT pos, UINT action, UINT idx)
     }
   }
 
+#ifdef ALLOW_DEADLOCKS
   if (ldrState == LDR_LOCK_LOADER_LOCK_DISPOSITION_LOCK_ACQUIRED)
     SK_NtLdr_UnlockLoaderLock (0x0, ldrCookie);
+#endif
 }
 
 static

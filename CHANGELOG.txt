@@ -1,4 +1,37 @@
-﻿26.12.17.1
+﻿26.12.18.3
+==========
+ + Disable MinHook Loader Lock code because it is causing deadlocks again.
+
+26.12.18.2
+==========
+ + Stop swallowing certain crashes and preventing WER from processing them.
+ + Fix 32-bit games that use the wrong x86 calling convention for their
+     window procedure crashing when the control panel opens.               #416
+ + Fix D3D11 textures not injecting after "Reload All Injected Textures".  #432
+ + Fix out-of-bounds read when hiding VK_NV_present_metering.              #438
+
+26.12.18.1
+==========
+ + Fix unused force_high_res_timers config variable.                       #374
+ + Report originally requested format in GetDesc (...) for typeless D3D11
+     proxy backbuffers used for DXGI Flip Model promotion.                 #452
+ + Fix toast queue hang and ignored duration of DoNotSaveINI toasts.       #440
+ + Keep SK_HookGL from calling null functions when OpenGL32 fails to load. #426
+ + Avoid potential "GetMessage failed" errors when Special K shuts down.   #427
+ + Let Call of Duty: Infinite Warfare load into levels.                    #428
+ + Create the GL interop D3D11 device on the GPU the GL context runs on.   #422
+ + Stop wglCreateContext recursing forever on Intel's OpenGL driver.       #423
+ + Export wglChoosePixelFormat again from the OpenGL32.dll wrapper.        #424
+ + Log and passthrough hooked calls to wglSetPixelFormat (...) and
+     wglChoosePixelFormat (...) that pass NULL for ppfd.
+ + Abort DLL initialization early if injection into sihost.exe is detected.
+
+26.12.18
+========
+ + Added additional logic to detect previously unknown AMD Zen CPUs that have
+     unexpected Family/Model values.
+
+26.12.17.1
 ==========
  + Fix typos in CPUID code for LLVM intrinsic and bit shift for MWAITX support.
 
@@ -6,17 +39,17 @@
 ========
  + Refactor DXGI dummy window detection code used to avoid hooking overlays.
  + Ignore GLFW's hidden helper window when testing NVIDIA D3D12/Vk Interop.
- + Fix Windows Game Config registration breaking Xbox presence. #443
+ + Fix Windows Game Config registration breaking Xbox presence.            #443
  + Avoid static lifetime on SK_RenderBackend to prevent DLL unload issues. #405
- + Avoid static lifetime on SK_ICommandProcessor for clean DLL unload. #405
- + Avoid double-free on memory manager command console variables. #405
+ + Avoid static lifetime on SK_ICommandProcessor for clean DLL unload.     #405
+ + Avoid double-free on memory manager command console variables.          #405
  + Ignore cached references in SK_ImGui_D3D11_BackbufferResourceIsolation
-     during DLL unload. #405
+     during DLL unload.                                                    #405
  + Leave HID device file maps allocated -AFTER- DLL unload to ensure calls to
      hooked functions (i.e. WriteFile / ReadFile) that reference them work
-       for any code that still runs after DLL unload. #405
+       for any code that still runs after DLL unload.                      #405
  + Use static destructor to join PresentMon threads at DLL unload instead of
-     using the normal shutdown path, which is more likely to deadlock. #405
+     using the normal shutdown path, which is more likely to deadlock.     #405
        - Potential for deadlock still exists; this is inadequately tested.
        - Previous builds avoided joining threads to avoid deadlock.
 
