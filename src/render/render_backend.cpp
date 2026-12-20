@@ -1742,8 +1742,9 @@ SK_VK_CreateInstance (
   {
     if (config.apis.NvAPI.vulkan_bridge == -1)
     {
-      const auto ret =
-        SK_MessageBox (
+      const auto ret = config.apis.d3d9.native_dxvk == 1
+      ? IDYES
+      : SK_MessageBox (
           L"Enable Special K VulkanBridge?\r\n\r\n\t(Required for some Vulkan games)",
           L"Game is Using Native Vulkan", MB_YESNOCANCEL | MB_ICONQUESTION
         );

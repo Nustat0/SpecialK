@@ -1,4 +1,20 @@
-﻿26.12.18.4
+﻿26.12.19
+========
+ + Use safer form of DLL loader lock code that will not block if the loader
+     lock is already held.
+ + Prefer to hook nvapi{64}_impl.dll instead of nvapi{64}.dll if the impl
+     version is loaded.
+ + Do not prompt to enable VulkanBridge after prompting to enable native
+     DXVK support for D3D9 games.
+ + Reserve more memory in INI parser write function to reduce heap contention.
+
+26.12.18.5
+==========
+ + Move the game's cursor clip rect as necessary when the window moves.    #455
+ + Allow DXGI deferred hook installation even if Present (...) is called
+     before the hook crawler thread starts, and log it.                    @454
+
+26.12.18.4
 ==========
  + Run thread widget periodic thread rebalancing code on a separate thread to
      take frametime variability off of the render thread.
