@@ -9877,10 +9877,8 @@ sk_config_t::utility_functions_s::save_async (void)
         dwWaitState =
           WaitForMultipleObjectsEx (2, hEvents, FALSE, INFINITE, FALSE);
 
-        if (dwWaitState == WAIT_OBJECT_0)
-          break;
-
-        if (dwWaitState == WAIT_OBJECT_0 + 1)
+        if (dwWaitState == WAIT_OBJECT_0 ||
+            dwWaitState == WAIT_OBJECT_0 + 1)
         {
           const wchar_t* config_name = SK_GetBackend ();
 
@@ -9888,6 +9886,9 @@ sk_config_t::utility_functions_s::save_async (void)
             config_name = L"SpecialK";
 
           SK_SaveConfig (config_name);
+
+          if (dwWaitState == WAIT_OBJECT_0)
+            break;
 
           // Throttle this stuff
           if ( WAIT_OBJECT_0 ==
