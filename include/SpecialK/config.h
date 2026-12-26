@@ -473,6 +473,8 @@ struct sk_config_t
     bool        crapcom_mode          = false;  // Workaround for CAPCOM DRM
     bool        disable_integration   = false;  // Specifically disables Steam integration,
                                                 //   while allowing other stores...
+    bool        test_interface_vers   = false;  // Find maximum supported versions for debug;
+                                                //   pisses off cracks (unintentional).
 
     struct screenshot_handler_s {
       bool      enable_hook           =  true;
@@ -980,6 +982,7 @@ struct sk_config_t
       bool    force_8bpc           = false; ///< UNUSED
       bool    force_10bpc          = false; ///< D3D9/11/12
       bool    force_16bpc          = false; ///< UNUSED
+      bool    interop_10bpc        = false; ///< NV DRIVER HACK to stop SwapChain recreation
     } output;
 
     struct {
@@ -1098,6 +1101,7 @@ struct sk_config_t
       bool    bypass_ansel        =  true;
       bool    reflex_never_sleeps = false; // Game never calls Reflex Sleep
       bool    reflex_non_monotonic= false; // Game's Reflex latency marker frame IDs are invalid
+      bool    need_dx11_vk_interop= false;
     } bugs;
     struct reflex_s {
       int     enforcement_site    =      1;

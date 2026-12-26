@@ -1,4 +1,112 @@
-﻿26.12.23
+﻿26.12.26.1
+==========
+ + Fixed invalid parameter validation from GetMessageA|W hooks; hWnd == 0
+     is valid.
+
+26.12.26
+========
+ + Fixed potential uninitialized hook on NvAPI_Disp_ColorControl (...) that
+     could have been triggered by loading ReShade.
+
+26.12.25.2
+==========
+ + Added validation checks to log if any of SK's D3D/DXGI hooks come from
+     shenanigans caused by Windows Compatibility shims (apphelp.dll).
+ + Re-hook D3D9 Present[Ex], Reset[Ex] and CreateAdditionalSwapChains if
+     apphelp.dll gives SK a different function pointer than the game uses.
+
+    * Fixes intermittent Unity crashes with errors about missing resolutions.
+
+26.12.25.1
+==========
+ + Add support for DirectInput 3 and 5 and fix up missing hooks on some
+     CoCreateInstance{Ex} (...) paths for creating DirectInput instances.
+
+26.12.25
+========
+ + Add support for chaining hooks on x86/x64 DLL functions that were already
+     hot-patched by external code. MinHook alone cannot support these.
+
+26.12.24.7
+==========
+ + Improved handling of games that use multiple DirectInput 7 or 8 device
+     instances simultaneously and/or with different data formats.          #414
+
+26.12.24.6
+==========
+ + Add more exhaustive workaround for BepInEx winhttp.dll breaking WinINet APIs
+     and only warn the user to remove BepInEx's DLL if it breaks GOG Galaxy.
+ + Do not terminate the async download queue thread if any individual download
+     request encounters an API failure (as opposed to failing HTTP status code).
+ + Avoid leaving 0-byte files on disk when WinINet fails to complete a download
+     before timing out.
+ + Do not change the HDR screenshot format if a dependent CODEC download fails
+     when users try to select them from the control panel.
+
+26.12.24.5
+==========
+ + Merry Christmas Steam pirates; SK no longer runs debug code to test which
+     versions of SteamAPI functions are supported by an implementation of
+       SteamAPI.
+
+    * Will get rid of many error messages about SK trying to use an interface
+        version the crack does not expect.
+
+    -> Evidently some non-standard legitimate Steam wrappers used by games also
+         give unnecessary error messages to the user for unexpected interface
+           versions. So those are gone now too in the 1% of cases this happens.
+
+26.12.24.4
+==========
+ + Begin testing support for NV's D3D12-based DXGI/Vk interop (driver prefers)
+     rather than always forcing it to fallback to D3D11.
+
+   >> NOTE: scRGB HDR always causes the D3D11 path to be taken, HDR10 allows
+              the driver to use D3D12-based interop.
+
+ + Added INI setting to control DXGI interop implementation on NV drivers:
+
+     [NVIDIA.Bugs]
+     RequireDx11ForVkInterop={true|false}  Default: false
+
+   * Generally the worst that should happen if this is set wrong, is everything
+       turns purple/blue (check Force10BpcSDR in INI before changing this...)
+
+26.12.24.3
+==========
+ + Stop persistently storing "Force10BpcSDR" when bypassing NV's DXGI interop,
+     and only apply this hack on D3D11 interop SwapChains.
+ + Remove AMD-specific check from NV DXGI interop bypass code, since AMD always
+     uses D3D12 for interop.
+
+26.12.24.2
+==========
+ + Fixed several issues with PresentMon ETW session registration and recycling
+     of old sessions when a game does not cleanly exit.
+ + Correctly handle the intended maximum concurrent PresentMon session limit of
+     4 games, and fail to use PresentMon for the 5th rather than corrupting the
+       state of the existing 4th session.
+
+26.12.24.1
+==========
+ + Reduce AutoVRR reactivation frequency when framerate limit is very close to
+     the optimal VRR max already.
+ + On non-NVIDIA systems, ignore VRR screens (i.e. gaming handhelds) that do not
+     contain standard VESA Adaptive Sync / G-Sync / HDMI VRR info in EDID.
+
+26.12.24
+========
+ + Fixed incorrect HDMI 2.1 VRR detection on HDMI 2.0 displays or displays with
+     VRR turned off.
+
+26.12.23.1
+==========
+ + Fallback to SK's command line to set NVIDIA driver profile setting as admin
+     if setting Vulkan Bridge's debug flags fails using standard NVAPI calls.
+ + Added DXGI factory init race mitigation if a game tries to use a factory
+     before SK has installed D3D hooks.
+
+26.12.23
 ========
  + Ignore Depth/Stencil formats in SK_D3D11_IsDirectCopyCompatible (...) and do
      not attempt to fix Depth/Stencil format mismatches using SK's blit shader.

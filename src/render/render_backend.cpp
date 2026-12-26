@@ -423,6 +423,46 @@ SK_BootDDraw (void)
 //  DXGI (D3D10+)
 //
 //////////////////////////////////////////////////////////////////////////
+// DXGI start-up: 0 not begun, 1 running (SK_HookDXGI), 2 done (D3D11CreateDevice hooked)
+static volatile LONG __SK_DXGI_Booted = FALSE;
+
+// While another thread runs Special K's DXGI start-up, waits until it is done.  Its imports
+//   (CreateDXGIFactory2_Import) are set at its start, ~13 ms before D3D11CreateDevice is hooked: a
+//     game thread let through on them alone can make its D3D11 device unhooked (NieR:Automata then
+//       fails with "Graphic::Startup() FAILED", 2026-12-21).  Bounded, in case that thread waits on
+//         something this one holds (the loader lock)
+void
+SK_DXGI_WaitForBoot (DWORD dwTimeoutMs)
+{
+  if (ReadAcquire (&__SK_DXGI_Booted) != 1)
+    return;
+
+  SK_TLS *pTLS =
+    SK_TLS_Bottom ();
+
+  // The thread running it (its own factory calls)
+  if (pTLS != nullptr && pTLS->render->d3d11->ctx_init_thread)
+    return;
+
+  const DWORD dwStart =
+    SK_timeGetTime ();
+
+  while (ReadAcquire (&__SK_DXGI_Booted) == 1)
+  {
+    if (SK_timeGetTime () - dwStart > dwTimeoutMs)
+    {
+      SK_LOGi0 (L"DXGI start-up on another thread has taken %lu ms; this thread goes on (tid=%x)",
+                  dwTimeoutMs, GetCurrentThreadId ());
+      return;
+    }
+
+    SK_Sleep (1);
+  }
+
+  SK_LOGi0 ( L"Waited %lu ms for the DXGI start-up on another thread (tid=%x)",
+               SK_timeGetTime () - dwStart, GetCurrentThreadId () );
+}
+
 void
 SK_BootDXGI (void)
 {
@@ -455,7 +495,7 @@ SK_BootDXGI (void)
           config.apis.dxgi.d3d12.hook ))
     return;
 
-  static volatile LONG __booted = FALSE;
+  volatile LONG& __booted = __SK_DXGI_Booted;
 
   if (InterlockedCompareExchangeAcquire (&__booted, TRUE, FALSE) == FALSE)
   {
@@ -1937,11 +1977,11 @@ SK_VK_CreateInstance (
   const VkAllocationCallbacks* pAllocator,
   VkInstance*                  pInstance )
 {
-  if (sk::NVAPI::nv_hardware && !SK_IsCurrentGame (SK_GAME_ID::DOOMTheDarkAges))
+  if (sk::NVAPI::nv_hardware)
   {
-    if (config.apis.NvAPI.vulkan_bridge == -1)
+    if (config.apis.NvAPI.vulkan_bridge == SK_NoPreference && !SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
     {
-      const auto ret = config.apis.d3d9.native_dxvk == 1
+      const auto ret = config.apis.d3d9.native_dxvk == SK_Enabled
       ? IDYES
       : SK_MessageBox (
           L"Enable Special K VulkanBridge?\r\n\r\n\t(Required for some Vulkan games)",
@@ -1950,15 +1990,25 @@ SK_VK_CreateInstance (
 
       if (ret == IDYES)
       {
-        config.apis.NvAPI.vulkan_bridge = 1;
-        SK_NvAPI_EnableVulkanBridge  (TRUE);
-        SK_RestartGame               (    );
+        config.apis.NvAPI.vulkan_bridge = SK_Enabled;
+
+        if (! SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
+        {
+          config.utility.save_async   (    );
+          SK_NvAPI_EnableVulkanBridge (TRUE);
+          SK_RestartGame              (    );
+        }
       }
 
       else if (ret == IDNO)
       {
-        config.apis.NvAPI.vulkan_bridge = 0;
-        SK_RestartGame               (    );
+        config.apis.NvAPI.vulkan_bridge = SK_Disabled;
+        config.utility.save_async ();
+
+        if (SK_NvAPI_GetVulkanBridgeState (config.apis.d3d9.native_dxvk == SK_Enabled))
+        {
+          SK_RestartGame ();
+        }
       }
     }
   }
@@ -2586,12 +2636,10 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
              (config.render.framerate.last_refresh_rate *
               config.render.framerate.last_refresh_rate) / 3600.0 );
 
-          if ( ( config.render.framerate.target_fps <=  config.render.framerate.last_refresh_rate + 0.1f && 
-                 config.render.framerate.target_fps >=  config.render.framerate.last_refresh_rate - 0.1f )
-            || ( config.render.framerate.target_fps <= dVRROptimalFPS + 0.1f &&
-                 config.render.framerate.target_fps >= dVRROptimalFPS - 0.1f ) 
-            || ( config.render.framerate.target_fps <= dVRROptimalFPS - 0.01 * dVRROptimalFPS + 0.1f &&
-                 config.render.framerate.target_fps >= dVRROptimalFPS - 0.01 * dVRROptimalFPS - 0.1f ) )
+          // Snap framerate limits close to screen refres to exactly screen refresh, or those higher than VRR max.
+          if ( ( config.render.framerate.target_fps <=  config.render.framerate.last_refresh_rate + 0.5f && 
+                 config.render.framerate.target_fps >=  config.render.framerate.last_refresh_rate - 0.5f ) 
+            || ( config.render.framerate.target_fps >= dVRROptimalFPS + 0.05 ) )
           {
             // Re-apply AutoVRR
             if ( config.render.framerate.auto_low_latency.triggered ||
@@ -2646,13 +2694,10 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
       double dVRROptimalFPS =
         (dRefreshRate - (dRefreshRate * dRefreshRate) / (3600.0));
 
-      dVRROptimalFPS =
-        dVRROptimalFPS - 0.005 * dVRROptimalFPS - 0.0015f;
-
       if (config.render.framerate.auto_low_latency.waiting)
       {
         if (__target_fps == 0.0f ||
-            __target_fps > dVRROptimalFPS)
+            __target_fps > dVRROptimalFPS + 0.05)
         {
           SK_ImGui_CreateNotification (
             "Framerate.AutoVRR", SK_ImGui_Toast::Info,
@@ -2681,7 +2726,7 @@ SK_RenderBackend_V2::gsync_s::update (bool force)
       //   user, rather than doing anything automatically...
 #if 1
       // Trigger AutoVRR because framerate limit is too high
-      if (__target_fps > dVRROptimalFPS)
+      if (__target_fps > dVRROptimalFPS + 0.05)
       {
         SK_RunOnce ({
           config.render.framerate.auto_low_latency.waiting = true;
@@ -4621,8 +4666,77 @@ DXGIColorSpaceToStr (DXGI_COLOR_SPACE_TYPE space) noexcept;
 #define HFSC_IEEE_OUI                  0xc45dd8
 #define FSR_IEEE_OUI                       0x1a
 
-//\x1A\x00\x00\x01\x01
-//0x1A00000101
+#pragma pack (push, 1)
+typedef struct HF_VSDB
+{
+  // Byte 0: CTA-861 data block header
+  uint8_t length                 : 5; // Bytes following this one
+  uint8_t tag                    : 3; // 3 = Vendor-Specific Data Block
+
+  // Bytes 1-3: HDMI Forum OUI C4-5D-D8, stored LSB first
+  uint8_t oui [3];                    // { 0xD8, 0x5D, 0xC4 }
+
+  // Byte 4
+  uint8_t version;                    // 1
+
+  // Byte 5
+  uint8_t max_tmds_char_rate;         // x 5 MHz; 0 = max is <= 340 MHz
+
+  // Byte 6
+  uint8_t osd_disparity_3d       : 1;
+  uint8_t dual_view_3d           : 1;
+  uint8_t independent_view_3d    : 1;
+  uint8_t lte_340mcsc_scramble   : 1; // Scrambling at <= 340 Mcsc
+  uint8_t ccbpci                 : 1; // Color Content Bits Per Component Indication
+  uint8_t cable_status           : 1;
+  uint8_t rr_capable             : 1; // SCDC Read Request
+  uint8_t scdc_present           : 1;
+
+  // Byte 7
+  uint8_t dc_30bit_420           : 1; // 10 bpc 4:2:0
+  uint8_t dc_36bit_420           : 1; // 12 bpc 4:2:0
+  uint8_t dc_48bit_420           : 1; // 16 bpc 4:2:0
+  uint8_t uhd_vic                : 1;
+  uint8_t max_frl_rate           : 4; // See HF_FRL_RATE
+
+  // ---- Optional from here on: check length ----
+
+  // Byte 8 (length >= 8)
+  uint8_t fapa_start_location    : 1;
+  uint8_t allm                   : 1; // Auto Low Latency Mode
+  uint8_t fva                    : 1; // Fast VActive (Quick Frame Transport)
+  uint8_t neg_mvrr               : 1; // Negative Mvrr values
+  uint8_t cinema_vrr             : 1; // Deprecated
+  uint8_t m_delta                : 1;
+  uint8_t qms                    : 1; // Quick Media Switching
+  uint8_t fapa_end_extended      : 1;
+
+  // Byte 9 (length >= 10 for the complete VRR range)
+  uint8_t vrr_min                : 6; // Hz; 0 = no VRR
+  uint8_t vrr_max_hi             : 2; // Bits 9:8 of VRRmax
+
+  // Byte 10
+  uint8_t vrr_max_lo;                 // Bits 7:0 of VRRmax
+
+  // Byte 11 (length >= 13 for the complete DSC info)
+  uint8_t dsc_10bpc              : 1;
+  uint8_t dsc_12bpc              : 1;
+  uint8_t dsc_16bpc              : 1;
+  uint8_t dsc_all_bpp            : 1;
+  uint8_t qms_tfr_min            : 1;
+  uint8_t qms_tfr_max            : 1;
+  uint8_t dsc_native_420         : 1;
+  uint8_t dsc_1p2                : 1; // VESA DSC 1.2a supported
+
+  // Byte 12
+  uint8_t dsc_max_slices         : 4; // Encoded, not a literal count
+  uint8_t dsc_max_frl_rate       : 4; // See HF_FRL_RATE
+
+  // Byte 13
+  uint8_t dsc_total_chunk_kbytes : 6; // Bytes = 1024 * (1 + value)
+  uint8_t reserved               : 2;
+} HF_VSDB;
+#pragma pack (pop)
 
 inline uint8_t blockType_MonitorDescriptor (uint8_t* block) noexcept
 {
@@ -4777,13 +4891,17 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
                 // HDMI Forum Sink Capabilities (the normal one)
                 if (block [i + 1] == HFSC_DATA_BLOCK)
                 {
-                  auto vrr_range =
-                    SK_EDID_GetMonitorVRRRange (&block [i]);
-
-                  if (vrr_range.first != vrr_range.second)
+                  if (size >= 10) // VRR Range is optional; stored in bytes 9 and 10.
                   {
-                    return
-                      { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                    auto vrr_range =
+                      SK_EDID_GetMonitorVRRRange (&block [i + HFSC_HEADER_SIZE]);
+
+                    if (vrr_range.first != vrr_range.second &&
+                        vrr_range.first != 0) // If min VRR Range is 0, VRR is Unsupported
+                    {
+                      return
+                        { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                    }
                   }
                 }
               } break;
@@ -4801,13 +4919,17 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
                   // HDMI Forum Sink Capabilities (as part of VSDB)
                   case HFSC_IEEE_OUI:
                   {
-                    auto vrr_range =
-                      SK_EDID_GetMonitorVRRRange (&block [i + HFSC_HEADER_SIZE], oui);
-
-                    if (vrr_range.first != vrr_range.second)
+                    if (size >= 10) // VRR Range is optional; stored in bytes 9 and 10.
                     {
-                      return
-                        { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                      auto vrr_range =
+                        SK_EDID_GetMonitorVRRRange (&block [i + HFSC_HEADER_SIZE], oui);
+
+                      if (vrr_range.first != vrr_range.second &&
+                          vrr_range.first != 0) // If min VRR Range is 0, VRR is Unsupported
+                      {
+                        return
+                          { vrr_range.first, vrr_range.second, "HDMI 2.1 VRR" };
+                      }
                     }
                   } break;
                   case FSR_IEEE_OUI:
@@ -4874,6 +4996,7 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
 
       case DISPLAY_DESCRIPTOR_RANGE_LIMITS:
       {
+#if 0
         uint16_t range_min = 0,
                  range_max = 0;
 
@@ -4889,6 +5012,7 @@ SK_RenderBackend_V2::decodeEDIDForVRRCaps (uint8_t* edid, size_t length) const
           return
             { range_min, range_max, "Variable Refresh" };
         }
+#endif
 
         block += DISPLAY_DESCRIPTOR_DATA_SIZE;
       } break;
@@ -4943,16 +5067,6 @@ SK_RenderBackend_V2::decodeEDIDForName (uint8_t *edid, size_t length) const
 
   uint8_t *end =
     &edid [length - 1];
-
-#if 0
-  int byte_idx = 0;
-
-  while (block < end)
-  {
-    dll_log->Log (L"Byte %lu : %u", byte_idx++, (uint32_t) (*block));
-    ++block;
-  }
-#endif
 
   while (block < end)
   {

@@ -5214,6 +5214,18 @@ GetMessageA_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterM
 {
   SK_LOG_FIRST_CALL
 
+  if (lpMsg == nullptr)
+  {
+    SK_SetLastError (ERROR_INVALID_PARAMETER);
+    return -1;
+  }
+
+  if (hWnd != 0 && ! IsWindow (hWnd))
+  {
+    SK_SetLastError (ERROR_INVALID_WINDOW_HANDLE);
+    return -1;
+  }
+
   DWORD dwWait = WAIT_TIMEOUT;
   MSG      msg = { };
 
@@ -5302,6 +5314,18 @@ WINAPI
 GetMessageW_Detour (LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax)
 {
   SK_LOG_FIRST_CALL
+
+  if (lpMsg == nullptr)
+  {
+    SK_SetLastError (ERROR_INVALID_PARAMETER);
+    return -1;
+  }
+
+  if (hWnd != 0 && ! IsWindow (hWnd))
+  {
+    SK_SetLastError (ERROR_INVALID_WINDOW_HANDLE);
+    return -1;
+  }
 
   DWORD dwWait = WAIT_TIMEOUT;
   MSG      msg = { };
@@ -10256,6 +10280,9 @@ public:
                         const std::wstring_view       path)
                      -> bool
                         {
+                          if (concat_buffer.empty ())
+                            return true;
+
                           const auto fs_path   = std::filesystem::path (path);
                           auto       directory = fs_path.parent_path   (    );
                           auto       filename  = fs_path.filename      (    );
@@ -10325,6 +10352,9 @@ public:
                       const std::wstring_view       path)
                    -> bool
                       {
+                        if (concat_buffer.empty ())
+                          return true;
+
                         const auto fs_path   = std::filesystem::path (path);
                         auto       directory = fs_path.parent_path   (    );
                         auto       filename  = fs_path.filename      (    );
@@ -10463,6 +10493,9 @@ public:
                         const std::wstring_view       path)
                      -> bool
                         {
+                          if (concat_buffer.empty ())
+                            return true;
+
                           const auto fs_path   = std::filesystem::path (path);
                           auto       directory = fs_path.parent_path   (    );
                           auto       filename  = fs_path.filename      (    );
@@ -10532,6 +10565,9 @@ public:
                       const std::wstring_view       path)
                    -> bool
                       {
+                        if (concat_buffer.empty ())
+                          return true;
+
                         const auto fs_path   = std::filesystem::path (path);
                         auto       directory = fs_path.parent_path   (    );
                         auto       filename  = fs_path.filename      (    );
