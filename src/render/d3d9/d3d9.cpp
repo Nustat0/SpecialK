@@ -1408,7 +1408,8 @@ SK_D3D9_SetFPSTarget ( D3DPRESENT_PARAMETERS* pPresentationParameters,
             config.render.framerate.tearing_mode ==
               SK_TearingMode::AlwaysOff_LowLatency         ) )
     {
-      presentationInterval = 1;
+      presentationInterval =
+        std::max (config.render.framerate.latent_sync.present_interval, 1);
     }
 
     if (                           presentationInterval != SK_NoPreference &&
