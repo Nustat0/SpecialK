@@ -37,7 +37,7 @@
 static constexpr int SK_MAX_WINDOW_DIM = 16384;
 
 // WS_SYSMENU keeps the window's icon unchanged (but is invalid without WS_CAPTION!)
-#define SK_BORDERLESS    ( WS_VISIBLE | WS_POPUP | WS_MINIMIZEBOX | WS_CLIPSIBLINGS )
+#define SK_BORDERLESS    ( WS_VISIBLE | WS_POPUP | WS_MINIMIZEBOX | WS_CLIPSIBLINGS | WS_CLIPCHILDREN )
 #define SK_BORDERLESS_EX ( WS_EX_APPWINDOW )
 
 #define SK_LOG_LEVEL_UNTESTED
@@ -9119,7 +9119,11 @@ bool
 WINAPI
 SK_DWM_HideWindow (HWND hWnd)
 {
+#if 0
+  // This will cause deadlocks at shutdown if ReShade is loaded, assume
+  //   that other mods may have the same problem and just avoid doing it.
   SK_ShowWindowAsync (hWnd, SW_HIDE);
+#endif
 
   // Nothing may be loaded while crashing / exiting, so this only works if the
   //   delay-loaded import was already bound by SK_DWM_BindImports (...)

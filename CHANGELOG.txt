@@ -1,4 +1,33 @@
-﻿27.1.1.1
+﻿27.1.1.5
+========
+ + Added Just Cause 4's crash reporter (CrashSender1403.exe) to blacklist.
+ + Disable SteamAPI code in Just Cause 4 because it has the same anti-tamper as
+     Just Cause 3 did.
+ + Remove SK_ShowWindowAsync (...) call at SK shutdown, because it can cause
+     ReShade to trip over its own locks and cause Unity games to hang at exit.
+
+27.1.1.4
+========
+ + Ignore XInputGetCapabilitiesEx (...) if "GOG.com Input wrapper" is loaded
+     as XInput1_4.dll, because GOG's wrapper does not implement the correct
+       4-argument function on ordinal 108. * Fixes FFX/X-2 GOG release crash.
+ + Add checks for unnamed ordinal 103 before trusting that a DLL wrapping
+     XInput1_4 actually implements ordinal 108. If this DLL export has a name,
+       then it is unofficial and probably does not implement these undocumented
+         APIs.
+
+27.1.1.3
+========
+ + Added WS_CLIPCHILDREN to SK_BORDERLESS; FMV playback in Chrono Trigger no
+     longer goes completely black if SK's Borderless Window override is on.
+
+27.1.1.2
+========
+ + Added VRAM gauge to D3D9 games the same as OpenGL/Vulkan/D3D11/D3D12 have.
+ + Don't boot DXGI/D3D11 hooks in D3D9 games because of SK's own DXGI use. #412
+ + Load userenv.dll and secur32.dll on first use instead of as dependency DLLs.
+
+27.1.1.1
 ========
  + Fix start crash of local DLLs in older games with TLS callbacks.        #480
  + Fix fullscreen D3D9 games freezing after Alt+Tab.                       #481
