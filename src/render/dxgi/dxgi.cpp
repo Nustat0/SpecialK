@@ -562,6 +562,16 @@ DWORD dwRenderThread = 0x0000;
 
 static volatile LONG __dxgi_ready = FALSE;
 
+// Signaled once __dxgi_ready is set; intentionally never closed
+static HANDLE
+SK_DXGI_GetReadyEvent (void)
+{
+  static HANDLE hReadyEvent =
+    SK_CreateEvent (nullptr, TRUE, FALSE, nullptr);
+
+  return hReadyEvent;
+}
+
 // Streamline's plug-ins (or NVIDIA's present library) are loaded: waits for Special K's DXGI
 //   hooks are kept short
 bool
@@ -2708,7 +2718,19 @@ SK_Streamline_SetupNativeLimiter (void)
 
     SK_ComPtr <ID3D12Device> pDevice12;
 
-    if (SUCCEEDED (D3D12CreateDevice (pAdapter0, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS (&pDevice12.p))))
+    if (config.render.dxgi.use_warp_for_dev_hooks)
+    {
+      SK_ComPtr <IDXGIFactory4>                     pFactory4;
+      if (CreateDXGIFactory1_Import != nullptr)
+          CreateDXGIFactory1_Import (IID_PPV_ARGS (&pFactory4));
+
+      if (pFactory4.p != nullptr) {
+          pAdapter0.Release ();
+          pFactory4->EnumWarpAdapter (IID_PPV_ARGS (&pAdapter0));
+      }
+    }
+
+    if (SUCCEEDED (D3D12CreateDevice (pAdapter0, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS (&pDevice12.p))))
     {
       SK_ComPtr <ID3D12CommandQueue> pCmdQueue;
 
@@ -9465,8 +9487,11 @@ SK_HookDXGI (void)
       //   because this could deadlock otherwise.
       if (hSecondaryThread != 0)
       {
-        WaitForSingleObject (hSecondaryThread, 500UL);
-        SK_CloseHandle      (hSecondaryThread);
+        // If we own the loader lock, then that thread never even started!
+        if (! SK_NtLdr_IsLoaderLockOwner ())
+          WaitForSingleObject (hSecondaryThread, 500UL);
+
+        SK_CloseHandle        (hSecondaryThread);
       }
     }
 
@@ -9517,20 +9542,23 @@ dxgi_init_callback (finish_pfn finish)
   if (! SK_IsHostAppSKIM ())
   {
     SK_BootDXGI ();
-    do
-    {
-      if (! SwitchToThread ())
-      {
-        static UINT
-              spin_count = 0;
-        if (++spin_count > 100)
-          SK_SleepEx (15UL, FALSE);
 
-        // Prevent deadlock when async init is disabled.
-        if (spin_count > 101 && SK_GetCurrentThreadId () == ReadULongAcquire (&__SK_DLL_InitThreadId))
-          break;
-      }
-    } while (! ReadAcquire (&__dxgi_ready));
+    SK_AutoEventMarker HookWait (L"[ Wait for DXGI Hook Crawler ]");
+
+    const HANDLE hReadyEvent =
+      SK_DXGI_GetReadyEvent ();
+
+    for (UINT wait_count = 1; (! ReadAcquire (&__dxgi_ready)); ++wait_count)
+    {
+      // Wakes as soon as hooks are installed; the timeout only exists so that the
+      //   deadlock check below runs.
+      if (hReadyEvent == nullptr || WAIT_FAILED == SK_WaitForSingleObject (hReadyEvent, 15UL))
+        SK_SleepEx (15UL, FALSE);
+
+      // Prevent deadlock when async init is disabled.
+      if (wait_count > 1 && SK_GetCurrentThreadId () == ReadULongAcquire (&__SK_DLL_InitThreadId))
+        break;
+    }
   }
 
   finish ();
@@ -10981,6 +11009,10 @@ HookDXGI (LPVOID user)
     SK_ComPtr <IDXGIAdapter>
                pAdapter0;
 
+    auto driver_type =
+      config.render.dxgi.use_warp_for_dev_hooks ? D3D_DRIVER_TYPE_WARP
+                                                : D3D_DRIVER_TYPE_UNKNOWN;
+
     const auto factory_flags =
       config.render.dxgi.debug_layer ?
            DXGI_CREATE_FACTORY_DEBUG : 0x0;
@@ -11035,10 +11067,10 @@ HookDXGI (LPVOID user)
 
     SK_ComPtr <IDXGIFactory7>                pFactory7;
     if (CreateDXGIFactory2_Import != nullptr)
-      CreateDXGIFactory2_Import ( factory_flags,
+        CreateDXGIFactory2_Import ( factory_flags,
            __uuidof (IDXGIFactory7), (void **)&pFactory7.p);
     else if (CreateDXGIFactory1_Import != nullptr)
-      CreateDXGIFactory1_Import (__uuidof (IDXGIFactory7), (void**)&pFactory7.p);
+             CreateDXGIFactory1_Import (__uuidof (IDXGIFactory7), (void**)&pFactory7.p);
 
     SK_ComPtr <IDXGIFactory>
         pFactory    = (IDXGIFactory *)
@@ -11050,11 +11082,11 @@ HookDXGI (LPVOID user)
                                    IID_IDXGIFactory6, IID_IDXGIFactory7 };
 
       if (CreateDXGIFactory2_Import != nullptr)
-        CreateDXGIFactory2_Import ( factory_flags,
+          CreateDXGIFactory2_Import ( factory_flags,
                iids [std::clamp (SK_DXGI_HighestFactorySupported, 0, 7)],
                          (void **)&pFactory.p );
       else if (CreateDXGIFactory1_Import != nullptr)
-        CreateDXGIFactory1_Import (
+               CreateDXGIFactory1_Import (
                iids [std::clamp (SK_DXGI_HighestFactorySupported, 0, 7)],
                          (void **)&pFactory.p );
     }
@@ -11062,6 +11094,9 @@ HookDXGI (LPVOID user)
     if (pFactory7 != nullptr)
         pFactory7->EnumAdapterByGpuPreference (0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS (&pAdapter0.p));
     else pFactory->EnumAdapters               (0,                                                     &pAdapter0.p);
+
+    if (config.render.dxgi.use_warp_for_dev_hooks)
+      pAdapter0.Release ();
 
     SK_ComPtr <IDXGISwapChain>      pNativeSwapChain;
     SK_ComPtr <IDXGIFactory>        pNativeFactory;
@@ -11093,6 +11128,9 @@ HookDXGI (LPVOID user)
              LoadLibraryExW (L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32),
                               "D3D11CoreCreateDevice" );
 
+      std::optional <SK_AutoEventMarker>
+        DeviceMarker (std::in_place, L"[ Create Dummy D3D11 Device ]");
+
       //// Favor this codepath because it bypasses many things like ReShade, but
       ////   it's necessary to skip this path if NVIDIA's Vk/DXGI interop layer is active
       if (D3D11CoreCreateDevice != nullptr && ((! ( SK_IsModuleLoaded (L"vulkan-1.dll") ||
@@ -11101,7 +11139,7 @@ HookDXGI (LPVOID user)
         hr =
           D3D11CoreCreateDevice (
             nullptr, pAdapter0,
-              D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+              driver_type, nullptr,
                 config.render.dxgi.debug_layer ?
                      D3D11_CREATE_DEVICE_DEBUG : 0x0,
                                 levels,
@@ -11115,7 +11153,7 @@ HookDXGI (LPVOID user)
       {
         hr =
           D3D11CreateDevice_Import (
-            pAdapter0, D3D_DRIVER_TYPE_UNKNOWN,
+            pAdapter0, driver_type,
               nullptr,
                   config.render.dxgi.debug_layer ?
                        D3D11_CREATE_DEVICE_DEBUG : 0x0,
@@ -11126,6 +11164,8 @@ HookDXGI (LPVOID user)
                             &featureLevel,
                               nullptr );
       }
+
+      DeviceMarker.reset ();
 
       if (SUCCEEDED (hr))
       {
@@ -11184,10 +11224,14 @@ HookDXGI (LPVOID user)
     //
     else
     {
+      std::optional <SK_AutoEventMarker>
+        DeviceMarker (std::in_place, L"[ Create Dummy D3D11 Device ]");
+
       hr =
         D3D11CreateDevice_Import (
           nullptr,
-            D3D_DRIVER_TYPE_HARDWARE,
+          config.render.dxgi.use_warp_for_dev_hooks ? D3D_DRIVER_TYPE_WARP
+                                                    : D3D_DRIVER_TYPE_HARDWARE,
               nullptr,
                 config.render.dxgi.debug_layer ?
                      D3D11_CREATE_DEVICE_DEBUG : 0x0,
@@ -11197,6 +11241,8 @@ HookDXGI (LPVOID user)
                           &pDevice.p,
                             &featureLevel,
                               &pImmediateContext.p );
+
+      DeviceMarker.reset ();
 
       if (SUCCEEDED (hr))
       {
@@ -11250,6 +11296,10 @@ HookDXGI (LPVOID user)
       if (config.apis.dxgi.d3d11.hook) SK_D3D11_EnableHooks ();
 
       WriteRelease (&__dxgi_ready, TRUE);
+
+      if (const HANDLE hReadyEvent  = SK_DXGI_GetReadyEvent ();
+                       hReadyEvent != nullptr)
+             SetEvent (hReadyEvent);
     }
 
     else

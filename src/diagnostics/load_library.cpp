@@ -494,8 +494,12 @@ SK_TraceLoadLibrary (       HMODULE hCallingMod,
            StrStrIW (wszCallingMod,     L"Direct3D9")  ||
 
            // NVIDIA's User-Mode D3D Frontend
-           StrStrI  (lpFileName, SK_TEXT("nvd3dum.dll")) ||
-           StrStrIW (wszCallingMod,     L"nvd3dum.dll")  ) )
+           //
+           //   * DirectDraw uses it as well. Creating a D3D9 device for SK's hooks while the
+           //       driver is starting up for DirectDraw crashes the game.
+           ( ( StrStrI  (lpFileName, SK_TEXT("nvd3dum.dll")) ||
+               StrStrIW (wszCallingMod,     L"nvd3dum.dll") ) &&
+               SK_IsModuleLoaded           (L"d3d9.dll") ) ) )
       SK_RunOnce (SK_BootD3D9   ());
 #ifdef _M_IX86
     else if ( (! (SK_GetDLLRole () & DLL_ROLE::D3D8)) && config.apis.d3d8.hook &&
@@ -924,8 +928,12 @@ LoadLibrary_Marshal ( LPVOID   lpRet,
 
     if (hModEarly == nullptr && BlacklistLibrary (compliant_path))
     {
+      dll_log->Log (L"[DLL Loader]  ** Blocked Blacklisted DLL Load: %ws", compliant_path);
+
       SK_UnlockDllLoader ();
+
       SK_SetLastError (ERROR_MOD_NOT_FOUND);
+
       return nullptr;
     }
 
@@ -1447,7 +1455,11 @@ LoadLibraryEx_Marshal ( LPVOID   lpRet, LPCWSTR lpFileName,
 
   if (hModEarly == nullptr && BlacklistLibrary (compliant_path))
   {
+    dll_log->Log (L"[DLL Loader]  ** Blocked Blacklisted DLL Load: %ws", compliant_path);
+
     SK_UnlockDllLoader ();
+
+    SK_SetLastError (ERROR_MOD_NOT_FOUND);
     return nullptr;
   }
 
@@ -2145,17 +2157,21 @@ SK_BootModule (const wchar_t* wszModName)
 }
 
 void
-SK_WalkModules_StepImpl (       HMODULE       hMod,
-                                wchar_t      *wszModName,
-                                bool&         rehook,
-                                bool&         new_hooks,
-                                SK_ModuleEnum when )
+SK_WalkModules (int cbNeeded, HANDLE /*hProc*/, HMODULE* hMods, SK_ModuleEnum when)
 {
-  // Get the full path to the module's file.
-  if ( GetModuleFileNameW ( hMod,
-                              wszModName,
-                                MAX_PATH ) )
+  bool rehook    = false;
+  bool new_hooks = false;
+
+  wchar_t wszModName [MAX_PATH + 2] = { };
+
+  for ( int i = 0; i < sk::narrow_cast <int> (cbNeeded / sizeof (HMODULE)); i++ )
   {
+    *wszModName = L'\0';
+
+    // Get the full path to the module's file.
+    if (! GetModuleFileNameW (hMods [i], wszModName, MAX_PATH))
+      continue;
+
     if (SK_LoadLibrary_IsPinnable (wszModName))
          SK_LoadLibrary_PinModule (wszModName);
 
@@ -2216,24 +2232,6 @@ SK_WalkModules_StepImpl (       HMODULE       hMod,
         }
       }
     }
-  }
-}
-
-void
-SK_WalkModules (int cbNeeded, HANDLE /*hProc*/, HMODULE* hMods, SK_ModuleEnum when)
-{
-  bool rehook    = false;
-  bool new_hooks = false;
-
-  wchar_t wszModName [MAX_PATH + 2] = { };
-
-  for ( int i = 0; i < sk::narrow_cast <int> (cbNeeded / sizeof (HMODULE)); i++ )
-  {
-    *wszModName = L'\0';
-
-    SK_WalkModules_StepImpl ( hMods [i],
-                            wszModName, rehook,
-                                     new_hooks, when );
   }
 
   if (rehook)
@@ -2500,7 +2498,7 @@ __stdcall
 BlacklistLibrary (const _T* lpFileName)
 {
 // This is being phased out
-#if 1
+#if 0
   std::ignore = lpFileName;
 #else
   if (lpFileName == nullptr)
@@ -2535,34 +2533,6 @@ BlacklistLibrary (const _T* lpFileName)
                           std::type_index (typeid (wchar_t)) ?
                       (LoadLibrary_pfn) &SK_LoadLibraryW :
                       (LoadLibrary_pfn) &SK_LoadLibraryA );
-
-#if 0
-  if (true/*config.compatibility.disable_streamline_incompatible_software*/)
-  {
-    static bool has_streamline =
-       PathFileExistsW (L"sl.interposer.dll") ||
-      GetModuleHandleW (L"sl.interposer.dll") != nullptr;
-      
-    static std::initializer_list <std::basic_string <_T>> incompatible_dlls =
-    {
-      SK_TEXT("fps-mon64.dll")
-    };
-
-    if (has_streamline)
-    {
-      for (auto& it : incompatible_dlls)
-      {
-        if (StrStrI (lpFileName, it.c_str ()))
-        {
-          SK_LOGs0 ( L"DLL Loader",
-                     L"Known Streamline Incompatible DLL Blocked to Prevent Crashing" );
-
-          return TRUE;
-        }
-      }
-    }
-  }
-#endif
 
   if (config.compatibility.disable_nv_bloat)
   {
@@ -2621,6 +2591,10 @@ BlacklistLibrary (const _T* lpFileName)
     }
   }
 
+  // Do not remember the details on this, but the code has been inactive for
+  //   years and nothing was affected... so probably best to leave it off since
+  //     this has no off switch.
+#if 0
   if (StrStrI (lpFileName, SK_TEXT("openxr_loader.dll")))
   {
     SK_LOGs0 ( L"DLL Loader",
@@ -2628,6 +2602,7 @@ BlacklistLibrary (const _T* lpFileName)
 
     return TRUE;
   }
+#endif
 
 #pragma pop_macro ("StrStrI")
 #pragma pop_macro ("GetModuleHandleEx")

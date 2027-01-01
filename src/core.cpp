@@ -629,6 +629,9 @@ extern void BasicInit (void);
     SK_Steam_FetchOptionalPlugIn ();
   }
 
+  std::optional <SK_AutoEventMarker>
+    StepMarker (std::in_place, L"[ Plug-In Init ]");
+
   for (auto& init_fn : plugin_mgr->init_fns)
              init_fn ();
 
@@ -712,9 +715,14 @@ extern void BasicInit (void);
 #endif
   }
 
+  StepMarker.emplace (L"[ Boot Modules ]");
+
   // Setup the compatibility back end, which monitors loaded libraries,
   //   blacklists bad DLLs and detects render APIs...
   SK_EnumLoadedModules  (SK_ModuleEnum::PostLoad);
+
+  StepMarker.reset ();
+
   SK_Memory_InitHooks   ();
 
   SK_InitRenderBackends ();
@@ -734,7 +742,11 @@ extern void BasicInit (void);
   {
     if (config.render.framerate.target_fps_bg > 0.0f)
     {
+      StepMarker.emplace (L"[ Set VSYNC Mode: Passive ]");
+
       SK_NvAPI_DRS_SetDWORD (VSYNCMODE_ID, VSYNCMODE_PASSIVE);
+
+      StepMarker.reset ();
     }
   }
 
@@ -1097,6 +1109,10 @@ SK_InitFinishCallback (void)
 
   SK_EnableApplyQueuedHooks ();
   SK_ApplyQueuedHooks       ();
+
+  {
+    SK_AutoEventMarker InitFinish (L"[ Basic Init Finished ]");
+  }
 
   dll_log->LogEx (false, L"------------------------------------------------"
                          L"-------------------------------------------\n" );
@@ -1931,7 +1947,8 @@ SK_StartupCore (const wchar_t* backend, void* callback)
     return false;
   }
 
-  SK_Thread_ScopedPriority _(THREAD_PRIORITY_TIME_CRITICAL);
+  SK_Thread_ScopedPriority
+            scoped_prio (THREAD_PRIORITY_TIME_CRITICAL);
 
  try
  {
@@ -2014,6 +2031,9 @@ SK_StartupCore (const wchar_t* backend, void* callback)
       return true;
     }
   }
+
+  // After the injection delay, so that the delay is not counted
+  SK_PROFILE_FIRST_CALL
 
   __SK_BootedCore = backend;
 
@@ -3456,6 +3476,8 @@ SK_FrameCallback ( SK_RenderBackend& rb,
     //
     case 0:
     {
+      SK_AutoEventMarker InitFinish (L"[ First Frame Drawn ]");
+
       // By the first frame drawn, we probably have a friendlier
       //   app name to report to NVAPI, so set it now if we can.
       //
@@ -5807,15 +5829,21 @@ SK_LazyGlobal <iSK_Logger> epic_log;
 SK_LazyGlobal <iSK_Logger> gog_log;
 
 
-SK_LazyGlobal <concurrency::concurrent_unordered_map <const wchar_t*, uint64_t>> SK_EventMarker_StartTimes;
-SK_LazyGlobal <concurrency::concurrent_unordered_map <const wchar_t*, uint64_t>> SK_EventMarker_EndTimes;
+struct SK_PerfEvent_Sample {
+  uint64_t qpc    = 0;
+  uint64_t cycles = 0; // CPU cycles charged to the thread; excludes time spent waiting
+  DWORD    tid    = 0;
+};
+
+SK_LazyGlobal <concurrency::concurrent_unordered_map <const wchar_t*, SK_PerfEvent_Sample>> SK_EventMarker_StartTimes;
+SK_LazyGlobal <concurrency::concurrent_unordered_map <const wchar_t*, SK_PerfEvent_Sample>> SK_EventMarker_EndTimes;
 
 SK_LazyGlobal <concurrency::concurrent_unordered_map <const wchar_t*, SK_ProfiledTask_Accum>> SK_ProfileAccumulator;
 
 void SK_Perf_PrintEvents (void)
 {
-  std::vector <std::pair <const wchar_t*, uint64_t>> start_times;
-  std::vector <std::pair <const wchar_t*, uint64_t>> end_times;
+  std::vector <std::pair <const wchar_t*, SK_PerfEvent_Sample>> start_times;
+  std::vector <std::pair <const wchar_t*, SK_PerfEvent_Sample>> end_times;
 
   if (SK_EventMarker_StartTimes->empty ())
     return;
@@ -5836,16 +5864,28 @@ void SK_Perf_PrintEvents (void)
 
   std::sort ( start_times.begin (),
               start_times.end   (),
-    [&]( const std::pair <const wchar_t*, uint64_t>& a,
-         const std::pair <const wchar_t*, uint64_t>& b )
+    [&]( const std::pair <const wchar_t*, SK_PerfEvent_Sample>& a,
+         const std::pair <const wchar_t*, SK_PerfEvent_Sample>& b )
     {
-      return ( a.second < b.second );
+      return ( a.second.qpc < b.second.qpc );
     }
   );
 
+  auto _TicksToMs = [](uint64_t ticks, uint64_t freq) -> double
+  {
+    return
+      ( static_cast <double> (ticks) /
+        static_cast <double> (freq) ) * 1000.0;
+  };
+
+  // Start times are relative to the first event
+  const uint64_t first_qpc =
+    start_times.front ().second.qpc;
+
   for ( const auto& event : start_times )
   {
-    uint64_t end = UINT64_MAX;
+    const auto&         start = event.second;
+    SK_PerfEvent_Sample end   = { };
 
     for ( const auto& search : end_times )
     {
@@ -5856,14 +5896,37 @@ void SK_Perf_PrintEvents (void)
       }
     }
 
-    if (end != UINT64_MAX)
+    if (end.qpc != 0)
     {
+      // Cycle counts are per-thread, so they are only comparable on the same one
+      const double cpu_ms =
+        (end.tid == start.tid && end.cycles >= start.cycles) ?
+          _TicksToMs (end.cycles - start.cycles, SK_TscFreq) : 0.0;
+
+      // Names are cached, so this works even if the thread has already exited
+      const wchar_t* wszThreadName =
+        SK_Thread_GetName (start.tid);
+
       dll_log->Log (L"[PerfEvents] "
-        L" Event:  %-50ws\t\t\t\t%16.5f ms",
-          event.first, ( static_cast <double> (end - event.second) /
-                         static_cast <double> (SK_QpcFreq) ) * 1000.0 );
+        L" Event:  %-50ws\t\t\t\t%16.5f ms  (%9.5f ms CPU)  @ %10.5f ms  [tid=%04x]  %ws",
+          event.first, _TicksToMs (end.qpc   - start.qpc, SK_QpcFreq), cpu_ms,
+                       _TicksToMs (start.qpc - first_qpc, SK_QpcFreq), start.tid,
+                         wszThreadName );
     }
   }
+}
+
+static SK_PerfEvent_Sample
+SK_PerfEvent_TakeSample (uint64_t qpc)
+{
+  SK_PerfEvent_Sample
+    sample     = { };
+    sample.qpc = qpc;
+    sample.tid = GetCurrentThreadId ();
+
+  QueryThreadCycleTime (GetCurrentThread (), &sample.cycles);
+
+  return sample;
 }
 
 void SK_PerfEvent_Begin  (const wchar_t* wszEventName)
@@ -5872,7 +5935,7 @@ void SK_PerfEvent_Begin  (const wchar_t* wszEventName)
     SK_QueryPerf ().QuadPart;
 
   if (SK_EventMarker_StartTimes->count  (                wszEventName) == 0)
-      SK_EventMarker_StartTimes->insert (std::make_pair (wszEventName, qpc));
+      SK_EventMarker_StartTimes->insert (std::make_pair (wszEventName, SK_PerfEvent_TakeSample (qpc)));
   else
   {
     if (config.system.log_level > 1)
@@ -5886,7 +5949,7 @@ void SK_PerfEvent_End (const wchar_t* wszEventName)
     SK_QueryPerf ().QuadPart;
 
   if (SK_EventMarker_EndTimes->count  (                wszEventName) == 0)
-      SK_EventMarker_EndTimes->insert (std::make_pair (wszEventName, qpc));
+      SK_EventMarker_EndTimes->insert (std::make_pair (wszEventName, SK_PerfEvent_TakeSample (qpc)));
   else
   {
     if (config.system.log_level > 1)
